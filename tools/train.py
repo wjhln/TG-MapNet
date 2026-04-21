@@ -225,8 +225,14 @@ def main():
 
     if cfg.get('SyncBN', False):
         import torch.nn as nn
-        model = nn.SyncBatchNorm.convert_sync_batchnorm(model)
-        logger.info("Using SyncBN")
+        if distributed:
+            model = nn.SyncBatchNorm.convert_sync_batchnorm(model)
+            logger.info("Using SyncBN")
+        else:
+            logger.warning(
+                "SyncBN is enabled in config but launcher='none'. "
+                "Skip SyncBatchNorm conversion and keep local BatchNorm."
+            )
         
     logger.info(f'Model:\n{model}')
     cfg.data.train.work_dir = cfg.work_dir
