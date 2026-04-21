@@ -15,6 +15,16 @@ nus_attributes = ('cycle.with_rider', 'cycle.without_rider',
                   'vehicle.parked', 'vehicle.stopped', 'None')
 
 FAIL_SCENES = ['scene-0499', 'scene-0502', 'scene-0515', 'scene-0517']
+TRACKING_CATEGORY_PREFIXES = (
+    'vehicle.car',
+    'vehicle.truck',
+    'vehicle.trailer',
+    'vehicle.bus',
+    'vehicle.construction',
+    'vehicle.bicycle',
+    'vehicle.motorcycle',
+    'human.pedestrian',
+)
 
 def parse_args():
     parser = argparse.ArgumentParser(description='Data converter arg parser')
@@ -29,15 +39,70 @@ def parse_args():
         '-v','--version',
         choices=['v1.0-mini', 'v1.0-trainval', 'v1.0-test'],
         default='v1.0-trainval')
+    parser.add_argument(
+        '--history-steps',
+        type=int,
+        default=6,
+        help='number of previous annotations to trace for each current actor')
     
     args = parser.parse_args()
     return args
+
+def collect_agent_histories(nusc, sample, history_steps=6):
+    """Collect per-actor history trajectories from current frame backward.
+
+    The returned points are ordered from current frame to older history frames.
+    Only annotations present in the current frame are traced, which avoids using
+    future information and matches online mapping usage.
+    """
+
+    agent_histories = []
+
+    for ann_token in sample['anns']:
+        ann = nusc.get('sample_annotation', ann_token)
+        category_name = ann['category_name']
+        if not any(category_name.startswith(prefix) for prefix in TRACKING_CATEGORY_PREFIXES):
+            continue
+
+        points_global = []
+        timestamps = []
+        ann_tokens = []
+        step = 0
+        curr_ann = ann
+        while curr_ann is not None and step < history_steps:
+            curr_sample = nusc.get('sample', curr_ann['sample_token'])
+            translation = curr_ann['translation']
+            points_global.append([translation[0], translation[1]])
+            timestamps.append(curr_sample['timestamp'])
+            ann_tokens.append(curr_ann['token'])
+
+            prev_token = curr_ann['prev']
+            if prev_token == '':
+                curr_ann = None
+            else:
+                curr_ann = nusc.get('sample_annotation', prev_token)
+            step += 1
+
+        if len(points_global) < 2:
+            continue
+
+        agent_histories.append(
+            dict(
+                instance_token=ann['instance_token'],
+                category_name=category_name,
+                points_global=points_global,
+                timestamps=timestamps,
+                ann_tokens=ann_tokens,
+            ))
+
+    return agent_histories
 
 def create_nuscenes_infos_map(root_path,
                             dest_path=None,
                             info_prefix='nuscenes',
                             version='v1.0-trainval',
-                            new_split=False):
+                            new_split=False,
+                            history_steps=6):
     """Create info file for map learning task on nuscene dataset.
 
     Given the raw data, generate its related info file in pkl format.
@@ -102,7 +167,9 @@ def create_nuscenes_infos_map(root_path,
             'e2g_rotation': pose_record['rotation'],
             'timestamp': sample['timestamp'],
             'location': location,
-            'scene_name': scene_name
+            'scene_name': scene_name,
+            'agent_histories': collect_agent_histories(
+                nusc, sample, history_steps=history_steps)
         }
 
         # obtain 6 image's information per frame
@@ -192,4 +259,8 @@ def create_nuscenes_infos_map(root_path,
 if __name__ == '__main__':
     args = parse_args()
 
-    create_nuscenes_infos_map(root_path=args.data_root, version=args.version, new_split=args.newsplit)
+    create_nuscenes_infos_map(
+        root_path=args.data_root,
+        version=args.version,
+        new_split=args.newsplit,
+        history_steps=args.history_steps)

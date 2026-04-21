@@ -237,6 +237,22 @@ class BaseMapDataset(Dataset):
         result_dict = self.evaluator.evaluate(result_path, logger=logger)
         return result_dict
 
+    def _global_points_to_ego(self, points_global, ego2global_translation, ego2global_rotation):
+        """Transform global xy points into current ego frame xy points."""
+
+        points_global = np.asarray(points_global, dtype=np.float32)
+        if len(points_global) == 0:
+            return points_global
+
+        translation = np.asarray(ego2global_translation, dtype=np.float32)
+        rotation = np.asarray(ego2global_rotation, dtype=np.float32)
+
+        points_global_3d = np.concatenate(
+            [points_global, np.zeros((len(points_global), 1), dtype=np.float32)],
+            axis=-1)
+        points_ego_3d = (rotation.T @ (points_global_3d - translation).T).T
+        return points_ego_3d[:, :2]
+
     def show_gt(self, idx, out_dir='demo/'):
         '''Visualize ground-truth.
 
@@ -247,6 +263,7 @@ class BaseMapDataset(Dataset):
 
         from mmcv.parallel import DataContainer
         from copy import deepcopy
+        os.makedirs(out_dir, exist_ok=True)
         sample = self.get_sample(idx)
         data = self.pipeline(deepcopy(sample))
         # if len(data['vectors']) == 0:
@@ -261,16 +278,26 @@ class BaseMapDataset(Dataset):
             vectors = data['vectors']
             if isinstance(vectors, DataContainer):
                 vectors = vectors.data
-            roi_size = np.array(self.roi_size)
-            origin = -np.array([self.roi_size[0]/2, self.roi_size[1]/2])
-
-            # for k, vector_list in vectors.items():
-            #     for i in range(len(vector_list)):
-            #         v = vector_list[i]
-            #         v[:, :2] = v[:, :2] * (roi_size + 1e-5) + origin
-            #         vector_list[i] = v
             
             self.renderer.render_bev_from_vectors(vectors, out_dir)
+            agent_histories = []
+            for history in sample.get('agent_histories', []):
+                points_ego = self._global_points_to_ego(
+                    history['points_global'],
+                    sample['ego2global_translation'],
+                    sample['ego2global_rotation'])
+                if len(points_ego) < 2:
+                    continue
+
+                agent_histories.append({
+                    'instance_token': history['instance_token'],
+                    'category_name': history['category_name'],
+                    'points_ego': points_ego,
+                })
+
+            if len(agent_histories) > 0:
+                self.renderer.render_bev_from_vectors_and_agent_histories(
+                    vectors, agent_histories, out_dir)
             self.renderer.render_camera_views_from_vectors(vectors, imgs, 
                 cam_extrinsics, cam_intrinsics, 2, out_dir)
 
@@ -292,6 +319,7 @@ class BaseMapDataset(Dataset):
         '''
 
         meta = submission['meta']
+        os.makedirs(out_dir, exist_ok=True)
         output_format = meta['output_format']
         token = self.idx2token[idx]
         results = submission['results'][token]
@@ -348,4 +376,3 @@ class BaseMapDataset(Dataset):
         input_dict = self.get_sample(idx)
         data = self.pipeline(input_dict)
         return data
-
