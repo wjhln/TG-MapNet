@@ -285,30 +285,12 @@ class BaseMapDataset(Dataset):
             vectors = data['vectors']
             if isinstance(vectors, DataContainer):
                 vectors = vectors.data
-            agent_histories = []
-            for history in sample.get('agent_histories', []):
-                points_ego = self._global_points_to_ego(
-                    history['points_global'],
-                    sample['ego2global_translation'],
-                    sample['ego2global_rotation'])
-                if len(points_ego) < 2:
-                    continue
-                if not self._is_point_in_roi(points_ego[0]):
-                    continue
-
-                agent_histories.append({
-                    'instance_token': history['instance_token'],
-                    'category_name': history['category_name'],
-                    'points_ego': points_ego,
-                })
-            ego_history = sample.get('ego_history', dict(points_global=[]))
-            ego_points_ego = self._global_points_to_ego(
-                ego_history.get('points_global', []),
-                sample['ego2global_translation'],
-                sample['ego2global_rotation'])
-            ego_history_vis = dict(points_ego=ego_points_ego)
             self.renderer.render_gt_composite(
-                vectors, agent_histories, ego_history_vis, imgs, out_dir)
+                vectors,
+                sample.get('vehicle_histories_ego', []),
+                sample.get('ego_history_ego', dict(points_ego=[])),
+                imgs,
+                out_dir)
 
         if 'semantic_mask' in data:
             semantic_mask = data['semantic_mask']

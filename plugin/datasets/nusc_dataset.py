@@ -46,6 +46,68 @@ class NuscDataset(BaseMapDataset):
         print(f'collected {len(samples)} samples in {(time() - start_time):.2f}s')
         self.samples = samples
 
+    def _global_points_to_ego(self, points_global, ego2global_translation, ego2global_rotation):
+        """Transform global xy points into the current ego frame."""
+
+        points_global = np.asarray(points_global, dtype=np.float32)
+        if len(points_global) == 0:
+            return points_global
+
+        translation = np.asarray(ego2global_translation, dtype=np.float32)
+        rotation = Quaternion(ego2global_rotation).rotation_matrix.astype(np.float32)
+        points_global_3d = np.concatenate(
+            [points_global, np.zeros((len(points_global), 1), dtype=np.float32)],
+            axis=-1)
+        points_ego_3d = (rotation.T @ (points_global_3d - translation).T).T
+        return points_ego_3d[:, :2]
+
+    def _is_point_in_roi(self, point_ego):
+        x, y = point_ego
+        half_x = self.roi_size[0] / 2
+        half_y = self.roi_size[1] / 2
+        return (-half_x <= x <= half_x) and (-half_y <= y <= half_y)
+
+    def _build_vehicle_histories_ego(self, sample):
+        """Prepare ego-frame vehicle histories for downstream rasterization/visualization."""
+
+        vehicle_histories_ego = []
+        for history in sample.get('agent_histories', []):
+            if not history['category_name'].startswith('vehicle.'):
+                continue
+
+            points_ego = self._global_points_to_ego(
+                history['points_global'],
+                sample['e2g_translation'],
+                sample['e2g_rotation'])
+            if len(points_ego) < 2:
+                continue
+            if not self._is_point_in_roi(points_ego[0]):
+                continue
+
+            vehicle_histories_ego.append(dict(
+                instance_token=history['instance_token'],
+                category_name=history['category_name'],
+                points_ego=points_ego.tolist(),
+                timestamps=history.get('timestamps', []),
+                ann_tokens=history.get('ann_tokens', []),
+            ))
+
+        return vehicle_histories_ego
+
+    def _build_ego_history_ego(self, sample):
+        """Prepare ego vehicle history in the current ego frame."""
+
+        ego_history = sample.get('ego_history', dict(points_global=[], timestamps=[], sample_tokens=[]))
+        points_ego = self._global_points_to_ego(
+            ego_history.get('points_global', []),
+            sample['e2g_translation'],
+            sample['e2g_rotation'])
+        return dict(
+            points_ego=points_ego.tolist(),
+            timestamps=ego_history.get('timestamps', []),
+            sample_tokens=ego_history.get('sample_tokens', []),
+        )
+
     def get_sample(self, idx):
         """Get data sample. For each sample, map extractor will be applied to extract 
         map elements. 
@@ -82,6 +144,8 @@ class NuscDataset(BaseMapDataset):
         #     is_first_frame = True
         # else:
         #     is_first_frame = self.flag[sample['sample_idx']] > self.flag[sample['sample_idx'] - 1]
+        vehicle_histories_ego = self._build_vehicle_histories_ego(sample)
+        ego_history_ego = self._build_ego_history_ego(sample)
         input_dict = {
             'location': location,
             'token': sample['token'],
@@ -96,6 +160,8 @@ class NuscDataset(BaseMapDataset):
             'ego2global_rotation': Quaternion(sample['e2g_rotation']).rotation_matrix.tolist(),
             'agent_histories': sample.get('agent_histories', []),
             'ego_history': sample.get('ego_history', dict(points_global=[], timestamps=[], sample_tokens=[])),
+            'vehicle_histories_ego': vehicle_histories_ego,
+            'ego_history_ego': ego_history_ego,
             # 'is_first_frame': is_first_frame, # deprecated
             'sample_idx': sample['sample_idx'],
             'scene_name': sample['scene_name']
