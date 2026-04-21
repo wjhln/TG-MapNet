@@ -43,7 +43,8 @@ def parse_args():
         '--history-steps',
         type=int,
         default=6,
-        help='number of previous annotations to trace for each current actor')
+        help='number of keyframe annotations to trace per current agent; '
+             'nuScenes keyframe annotations are 2Hz and we use 6 steps (~3s) by default')
     
     args = parser.parse_args()
     return args
@@ -54,6 +55,8 @@ def collect_agent_histories(nusc, sample, history_steps=6):
     The returned points are ordered from current frame to older history frames.
     Only annotations present in the current frame are traced, which avoids using
     future information and matches online mapping usage.
+    nuScenes provides keyframe annotations at 2Hz, so the default 6-step window
+    corresponds to about 3 seconds of history.
     """
 
     agent_histories = []
@@ -97,6 +100,42 @@ def collect_agent_histories(nusc, sample, history_steps=6):
 
     return agent_histories
 
+
+def collect_ego_history(nusc, sample, history_steps=6):
+    """Collect ego history from current sample backward along the sample chain.
+
+    The returned points are ordered from current frame to older history frames.
+    """
+
+    points_global = []
+    timestamps = []
+    sample_tokens = []
+    step = 0
+    curr_sample = sample
+
+    while curr_sample is not None and step < history_steps:
+        lidar_token = curr_sample['data']['LIDAR_TOP']
+        sd_rec = nusc.get('sample_data', lidar_token)
+        pose_record = nusc.get('ego_pose', sd_rec['ego_pose_token'])
+        translation = pose_record['translation']
+
+        points_global.append([translation[0], translation[1]])
+        timestamps.append(curr_sample['timestamp'])
+        sample_tokens.append(curr_sample['token'])
+
+        prev_token = curr_sample['prev']
+        if prev_token == '':
+            curr_sample = None
+        else:
+            curr_sample = nusc.get('sample', prev_token)
+        step += 1
+
+    return dict(
+        points_global=points_global,
+        timestamps=timestamps,
+        sample_tokens=sample_tokens,
+    )
+
 def create_nuscenes_infos_map(root_path,
                             dest_path=None,
                             info_prefix='nuscenes',
@@ -112,6 +151,8 @@ def create_nuscenes_infos_map(root_path,
         info_prefix (str): Prefix of the info file to be generated.
         version (str): Version of the data.
             Default: 'v1.0-trainval'
+        history_steps (int): Number of current-to-past keyframe annotations to
+            keep per agent. Default is 6 (~3 seconds at 2Hz).
     """
     from nuscenes.nuscenes import NuScenes
     nusc = NuScenes(version=version, dataroot=root_path, verbose=True)
@@ -169,7 +210,9 @@ def create_nuscenes_infos_map(root_path,
             'location': location,
             'scene_name': scene_name,
             'agent_histories': collect_agent_histories(
-                nusc, sample, history_steps=history_steps)
+                nusc, sample, history_steps=history_steps),
+            'ego_history': collect_ego_history(
+                nusc, sample, history_steps=history_steps),
         }
 
         # obtain 6 image's information per frame

@@ -76,6 +76,8 @@ AGENT_TYPE_COLOR_MAP = {
     'human': 'magenta',
     'movable_object': 'gray',
 }
+EGO_HISTORY_COLOR = 'gold'
+EGO_CURRENT_POINT_COLOR = 'red'
 CAM_NAMES_AV2 = ['ring_front_center', 'ring_front_right', 'ring_front_left',
     'ring_rear_right', 'ring_rear_left', 'ring_side_right', 'ring_side_left']
 
@@ -100,11 +102,13 @@ class Renderer(object):
         else:
             self.cam_names = CAM_NAMES_NUSC
 
-    def _render_bev_vectors_image(self, vectors, agent_histories=None, draw_scores=False):
+    def _render_bev_vectors_image(self, vectors, agent_histories=None, ego_history=None, draw_scores=False):
         """Render BEV vectors and optional agent histories to an image array."""
 
         if agent_histories is None:
             agent_histories = []
+        if ego_history is None:
+            ego_history = dict(points_ego=[])
         car_img = Image.open('resources/car.png')
         fig = plt.figure(figsize=(self.roi_size[0], self.roi_size[1]))
         plt.xlim(-self.roi_size[0] / 2, self.roi_size[0] / 2)
@@ -170,6 +174,33 @@ class Renderer(object):
                 bbox=dict(facecolor='white', alpha=0.65, edgecolor='none', pad=2),
                 zorder=6)
 
+        ego_pts = np.asarray(ego_history.get('points_ego', []), dtype=np.float32)
+        if len(ego_pts) >= 2:
+            plt.plot(
+                ego_pts[:, 0],
+                ego_pts[:, 1],
+                'o-',
+                color=EGO_HISTORY_COLOR,
+                linewidth=16,
+                markersize=40,
+                linestyle='--',
+                alpha=0.85,
+                zorder=4)
+            plt.scatter(
+                ego_pts[0, 0],
+                ego_pts[0, 1],
+                c=EGO_CURRENT_POINT_COLOR,
+                s=260,
+                zorder=7)
+            plt.text(
+                ego_pts[0, 0] + 0.6,
+                ego_pts[0, 1] - 0.8,
+                'ego',
+                fontsize=30,
+                color=EGO_HISTORY_COLOR,
+                bbox=dict(facecolor='white', alpha=0.75, edgecolor='none', pad=2),
+                zorder=8)
+
         fig.canvas.draw()
         w, h = fig.canvas.get_width_height()
         bev_rgb = np.frombuffer(fig.canvas.tostring_rgb(), dtype=np.uint8).reshape(h, w, 3)
@@ -221,12 +252,15 @@ class Renderer(object):
         bottom_row = np.concatenate(tiles[3:], axis=1)
         return np.concatenate([top_row, bottom_row], axis=0)
 
-    def render_gt_composite(self, vectors, agent_histories, imgs, out_dir):
+    def render_gt_composite(self, vectors, agent_histories, ego_history, imgs, out_dir):
         """Render a single composite image: surround views on top, BEV on bottom."""
 
         os.makedirs(osp.dirname(out_dir), exist_ok=True)
         surround_img = self._render_camera_mosaic(imgs)
-        bev_img = self._render_bev_vectors_image(vectors, agent_histories=agent_histories)
+        bev_img = self._render_bev_vectors_image(
+            vectors,
+            agent_histories=agent_histories,
+            ego_history=ego_history)
         bev_img = self._crop_white_border(bev_img)
         bev_h = int(bev_img.shape[0] * surround_img.shape[1] / bev_img.shape[1])
         bev_img = cv2.resize(bev_img, (surround_img.shape[1], bev_h))

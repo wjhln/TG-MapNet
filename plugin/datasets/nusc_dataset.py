@@ -95,6 +95,7 @@ class NuscDataset(BaseMapDataset):
             'ego2global_translation': sample['e2g_translation'], 
             'ego2global_rotation': Quaternion(sample['e2g_rotation']).rotation_matrix.tolist(),
             'agent_histories': sample.get('agent_histories', []),
+            'ego_history': sample.get('ego_history', dict(points_global=[], timestamps=[], sample_tokens=[])),
             # 'is_first_frame': is_first_frame, # deprecated
             'sample_idx': sample['sample_idx'],
             'scene_name': sample['scene_name']

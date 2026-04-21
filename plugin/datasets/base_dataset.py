@@ -301,7 +301,14 @@ class BaseMapDataset(Dataset):
                     'category_name': history['category_name'],
                     'points_ego': points_ego,
                 })
-            self.renderer.render_gt_composite(vectors, agent_histories, imgs, out_dir)
+            ego_history = sample.get('ego_history', dict(points_global=[]))
+            ego_points_ego = self._global_points_to_ego(
+                ego_history.get('points_global', []),
+                sample['ego2global_translation'],
+                sample['ego2global_rotation'])
+            ego_history_vis = dict(points_ego=ego_points_ego)
+            self.renderer.render_gt_composite(
+                vectors, agent_histories, ego_history_vis, imgs, out_dir)
 
         if 'semantic_mask' in data:
             semantic_mask = data['semantic_mask']
