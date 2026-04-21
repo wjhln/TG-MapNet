@@ -26,6 +26,7 @@ class StreamMapNet(BaseMapper):
                  neck_cfg=None,
                  model_name=None, 
                  streaming_cfg=dict(),
+                 traj_prior_cfg=dict(),
                  pretrained=None,
                  **kwargs):
         super().__init__()
@@ -48,6 +49,7 @@ class StreamMapNet(BaseMapper):
         self.bev_h = bev_h
         self.bev_w = bev_w
         self.roi_size = roi_size
+        self.use_traj_prior = bool(traj_prior_cfg)
 
         if streaming_cfg:
             self.streaming_bev = streaming_cfg['streaming_bev']
@@ -70,6 +72,18 @@ class StreamMapNet(BaseMapper):
             plane = torch.stack([x, y, z, ones], dim=-1)
 
             self.register_buffer('plane', plane.double())
+
+        if self.use_traj_prior:
+            prior_in_channels = traj_prior_cfg.get('in_channels', 4)
+            prior_hidden_channels = traj_prior_cfg.get('hidden_channels', 64)
+            prior_out_channels = traj_prior_cfg['out_channels']
+            self.traj_prior_encoder = nn.Sequential(
+                nn.Conv2d(prior_in_channels, prior_hidden_channels, kernel_size=3, padding=1),
+                nn.ReLU(inplace=True),
+                nn.Conv2d(prior_hidden_channels, prior_out_channels, kernel_size=3, padding=1),
+            )
+            self.traj_prior_gate = nn.Conv2d(
+                prior_out_channels * 2, prior_out_channels, kernel_size=1)
         
         self.init_weights(pretrained)
 
@@ -87,6 +101,11 @@ class StreamMapNet(BaseMapper):
                 pass
             if self.streaming_bev:
                 self.stream_fusion_neck.init_weights()
+            if self.use_traj_prior:
+                for module in self.traj_prior_encoder.modules():
+                    if isinstance(module, nn.Conv2d):
+                        kaiming_init(module)
+                kaiming_init(self.traj_prior_gate)
 
     def update_bev_feature(self, curr_bev_feats, img_metas):
         '''
@@ -146,7 +165,17 @@ class StreamMapNet(BaseMapper):
         
         return fused_feats
 
-    def forward_train(self, img, vectors, points=None, img_metas=None, **kwargs):
+    def fuse_trajectory_prior(self, bev_feats, trajectory_prior):
+        """Fuse rasterized trajectory prior into BEV feature maps."""
+
+        if trajectory_prior is None:
+            return bev_feats
+
+        traj_feat = self.traj_prior_encoder(trajectory_prior)
+        gate = torch.sigmoid(self.traj_prior_gate(torch.cat([bev_feats, traj_feat], dim=1)))
+        return bev_feats + gate * traj_feat
+
+    def forward_train(self, img, vectors, trajectory_prior=None, points=None, img_metas=None, **kwargs):
         '''
         Args:
             img: torch.Tensor of shape [B, N, 3, H, W]
@@ -175,6 +204,9 @@ class StreamMapNet(BaseMapper):
         if self.streaming_bev:
             self.bev_memory.train()
             _bev_feats = self.update_bev_feature(_bev_feats, img_metas)
+
+        if self.use_traj_prior:
+            _bev_feats = self.fuse_trajectory_prior(_bev_feats, trajectory_prior)
         
         # Neck
         bev_feats = self.neck(_bev_feats)
@@ -199,7 +231,7 @@ class StreamMapNet(BaseMapper):
         return loss, log_vars, num_sample
 
     @torch.no_grad()
-    def forward_test(self, img, points=None, img_metas=None, **kwargs):
+    def forward_test(self, img, trajectory_prior=None, points=None, img_metas=None, **kwargs):
         '''
             inference pipeline
         '''
@@ -216,6 +248,9 @@ class StreamMapNet(BaseMapper):
         if self.streaming_bev:
             self.bev_memory.eval()
             _bev_feats = self.update_bev_feature(_bev_feats, img_metas)
+
+        if self.use_traj_prior:
+            _bev_feats = self.fuse_trajectory_prior(_bev_feats, trajectory_prior)
             
         # Neck
         bev_feats = self.neck(_bev_feats)
@@ -276,4 +311,3 @@ class StreamMapNet(BaseMapper):
         super().eval()
         if self.streaming_bev:
             self.bev_memory.eval()
-
