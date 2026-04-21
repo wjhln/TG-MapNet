@@ -14,6 +14,7 @@ class FormatBundleMap(object):
     - img: (1) transpose, (2) to tensor, (3) to DataContainer (stack=True)
     - semantic_mask (if exists): (1) to tensor, (2) to DataContainer (stack=True)
     - vectors (if exists): (1) to DataContainer (cpu_only=True)
+    - trajectory_prior (if exists): (1) to tensor, (2) to DataContainer (stack=True)
     - img_metas: (1) to DataContainer (cpu_only=True)
     """
 
@@ -57,6 +58,9 @@ class FormatBundleMap(object):
         
         if 'semantic_mask' in results:
             results['semantic_mask'] = DC(to_tensor(results['semantic_mask']), stack=True)
+
+        if 'trajectory_prior' in results:
+            results['trajectory_prior'] = DC(to_tensor(results['trajectory_prior']), stack=True)
 
         if 'vectors' in results:
             # vectors may have different sizes

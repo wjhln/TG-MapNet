@@ -3,9 +3,11 @@ from .formating import FormatBundleMap
 from .transform import ResizeMultiViewImages, PadMultiViewImages, Normalize3D, PhotoMetricDistortionMultiViewImage
 from .rasterize import RasterizeMap
 from .vectorize import VectorizeMap
+from .trajectory_prior import RasterizeTrajectoryPrior
 
 __all__ = [
     'LoadMultiViewImagesFromFiles',
     'FormatBundleMap', 'Normalize3D', 'ResizeMultiViewImages', 'PadMultiViewImages',
-    'RasterizeMap', 'VectorizeMap', 'PhotoMetricDistortionMultiViewImage'
+    'RasterizeMap', 'VectorizeMap', 'PhotoMetricDistortionMultiViewImage',
+    'RasterizeTrajectoryPrior'
 ]
