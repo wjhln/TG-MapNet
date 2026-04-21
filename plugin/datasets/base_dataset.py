@@ -253,6 +253,14 @@ class BaseMapDataset(Dataset):
         points_ego_3d = (rotation.T @ (points_global_3d - translation).T).T
         return points_ego_3d[:, :2]
 
+    def _is_point_in_roi(self, point_ego):
+        """Check whether an ego-frame xy point lies inside the current ROI."""
+
+        x, y = point_ego
+        half_x = self.roi_size[0] / 2
+        half_y = self.roi_size[1] / 2
+        return (-half_x <= x <= half_x) and (-half_y <= y <= half_y)
+
     def show_gt(self, idx, out_dir='demo/'):
         '''Visualize ground-truth.
 
@@ -263,7 +271,6 @@ class BaseMapDataset(Dataset):
 
         from mmcv.parallel import DataContainer
         from copy import deepcopy
-        os.makedirs(out_dir, exist_ok=True)
         sample = self.get_sample(idx)
         data = self.pipeline(deepcopy(sample))
         # if len(data['vectors']) == 0:
@@ -278,8 +285,6 @@ class BaseMapDataset(Dataset):
             vectors = data['vectors']
             if isinstance(vectors, DataContainer):
                 vectors = vectors.data
-            
-            self.renderer.render_bev_from_vectors(vectors, out_dir)
             agent_histories = []
             for history in sample.get('agent_histories', []):
                 points_ego = self._global_points_to_ego(
@@ -288,18 +293,15 @@ class BaseMapDataset(Dataset):
                     sample['ego2global_rotation'])
                 if len(points_ego) < 2:
                     continue
+                if not self._is_point_in_roi(points_ego[0]):
+                    continue
 
                 agent_histories.append({
                     'instance_token': history['instance_token'],
                     'category_name': history['category_name'],
                     'points_ego': points_ego,
                 })
-
-            if len(agent_histories) > 0:
-                self.renderer.render_bev_from_vectors_and_agent_histories(
-                    vectors, agent_histories, out_dir)
-            self.renderer.render_camera_views_from_vectors(vectors, imgs, 
-                cam_extrinsics, cam_intrinsics, 2, out_dir)
+            self.renderer.render_gt_composite(vectors, agent_histories, imgs, out_dir)
 
         if 'semantic_mask' in data:
             semantic_mask = data['semantic_mask']

@@ -1,6 +1,5 @@
 import os.path as osp
 import os
-import av2.geometry.interpolate as interp_utils
 import numpy as np
 import copy
 import cv2
@@ -26,34 +25,6 @@ def points_ego2img(pts_ego, extrinsics, intrinsics):
 
     return uv, depth
 
-def draw_polyline_ego_on_img(polyline_ego, img_bgr, extrinsics, intrinsics, color_bgr, thickness):
-    if polyline_ego.shape[1] == 2:
-        zeros = np.zeros((polyline_ego.shape[0], 1))
-        polyline_ego = np.concatenate([polyline_ego, zeros], axis=1)
-
-    polyline_ego = interp_utils.interp_arc(t=500, points=polyline_ego)
-    
-    uv, depth = points_ego2img(polyline_ego, extrinsics, intrinsics)
-
-    h, w, c = img_bgr.shape
-
-    is_valid_x = np.logical_and(0 <= uv[:, 0], uv[:, 0] < w - 1)
-    is_valid_y = np.logical_and(0 <= uv[:, 1], uv[:, 1] < h - 1)
-    is_valid_z = depth > 0
-    is_valid_points = np.logical_and.reduce([is_valid_x, is_valid_y, is_valid_z])
-
-    if is_valid_points.sum() == 0:
-        return
-    
-    uv = np.round(uv[is_valid_points]).astype(np.int32)
-
-    draw_visible_polyline_cv2(
-        copy.deepcopy(uv),
-        valid_pts_bool=np.ones((len(uv), 1), dtype=bool),
-        image=img_bgr,
-        color=color_bgr,
-        thickness_px=thickness,
-    )
 
 def draw_visible_polyline_cv2(line, valid_pts_bool, image, color, thickness_px):
     """Draw a polyline onto an image using given line segments.
@@ -98,10 +69,16 @@ COLOR_MAPS_PLT = {
     'centerline': 'orange',
     'drivable_area': 'y',
 }
-
+AGENT_HISTORY_COLOR = 'k'
+AGENT_CURRENT_POINT_COLOR = 'cyan'
+AGENT_TYPE_COLOR_MAP = {
+    'vehicle': 'k',
+    'human': 'magenta',
+    'movable_object': 'gray',
+}
 CAM_NAMES_AV2 = ['ring_front_center', 'ring_front_right', 'ring_front_left',
-    'ring_rear_right','ring_rear_left', 'ring_side_right', 'ring_side_left',
-    ]
+    'ring_rear_right', 'ring_rear_left', 'ring_side_right', 'ring_side_left']
+
 CAM_NAMES_NUSC = ['CAM_FRONT', 'CAM_FRONT_RIGHT', 'CAM_FRONT_LEFT',
     'CAM_BACK', 'CAM_BACK_LEFT', 'CAM_BACK_RIGHT',]
 
@@ -123,18 +100,13 @@ class Renderer(object):
         else:
             self.cam_names = CAM_NAMES_NUSC
 
-    def render_bev_from_vectors(self, vectors, out_dir, draw_scores=False):
-        '''Render bev segmentation using vectorized map elements.
-        
-        Args:
-            vectors (dict): dict of vectorized map elements.
-            out_dir (str): output directory
-        '''
+    def _render_bev_vectors_image(self, vectors, agent_histories=None, draw_scores=False):
+        """Render BEV vectors and optional agent histories to an image array."""
 
+        if agent_histories is None:
+            agent_histories = []
         car_img = Image.open('resources/car.png')
-        map_path = os.path.join(out_dir, 'map.jpg')
-
-        plt.figure(figsize=(self.roi_size[0], self.roi_size[1]))
+        fig = plt.figure(figsize=(self.roi_size[0], self.roi_size[1]))
         plt.xlim(-self.roi_size[0] / 2, self.roi_size[0] / 2)
         plt.ylim(-self.roi_size[1] / 2, self.roi_size[1] / 2)
         plt.axis('off')
@@ -166,41 +138,100 @@ class Renderer(object):
                     mid_idx = len(x) // 2
                     plt.text(x[mid_idx], y[mid_idx], str(score)+p, fontsize=100, color=color)
 
-        plt.savefig(map_path, bbox_inches='tight', dpi=40)
-        plt.close()
-        
-    def render_camera_views_from_vectors(self, vectors, imgs, extrinsics, 
-            intrinsics, thickness, out_dir):
-        '''Project vectorized map elements to camera views.
-        
-        Args:
-            vectors (dict): dict of vectorized map elements.
-            imgs (tensor): images in bgr color.
-            extrinsics (array): ego2img extrinsics, shape (4, 4)
-            intrinsics (array): intrinsics, shape (3, 3) 
-            thickness (int): thickness of lines to draw on images.
-            out_dir (str): output directory
-        '''
+        for history in agent_histories:
+            pts = np.asarray(history['points_ego'], dtype=np.float32)
+            if len(pts) < 2:
+                continue
+            category_name = history['category_name']
+            category_prefix = category_name.split('.')[0]
+            color = AGENT_TYPE_COLOR_MAP.get(category_prefix, AGENT_HISTORY_COLOR)
 
-        for i in range(len(imgs)):
-            img = imgs[i]
-            extrinsic = extrinsics[i]
-            intrinsic = intrinsics[i]
-            img_bgr = copy.deepcopy(img)
+            plt.plot(
+                pts[:, 0],
+                pts[:, 1],
+                'o-',
+                color=color,
+                linewidth=14,
+                markersize=34,
+                linestyle='--',
+                alpha=0.7)
+            plt.scatter(
+                pts[0, 0],
+                pts[0, 1],
+                c=AGENT_CURRENT_POINT_COLOR,
+                s=220,
+                zorder=5)
+            plt.text(
+                pts[0, 0] + 0.6,
+                pts[0, 1] + 0.4,
+                category_name,
+                fontsize=28,
+                color=color,
+                bbox=dict(facecolor='white', alpha=0.65, edgecolor='none', pad=2),
+                zorder=6)
 
-            # for label, vector_list in vectors.items():
-            #     cat = self.id2cat[label]
-            #     color = COLOR_MAPS_BGR[cat]
-            #     for vector in vector_list:
-            #         img_bgr = np.ascontiguousarray(img_bgr)
-            #         if isinstance(vector, list):
-            #             vector = np.array(vector)
-            #         draw_polyline_ego_on_img(vector, img_bgr, extrinsic, intrinsic, 
-            #             color, thickness)
-                    
+        fig.canvas.draw()
+        w, h = fig.canvas.get_width_height()
+        bev_rgb = np.frombuffer(fig.canvas.tostring_rgb(), dtype=np.uint8).reshape(h, w, 3)
+        plt.close(fig)
+        return cv2.cvtColor(bev_rgb, cv2.COLOR_RGB2BGR)
 
-            out_path = osp.join(out_dir, self.cam_names[i]) + '.jpg'
-            cv2.imwrite(out_path, img_bgr)
+    def _crop_white_border(self, img_bgr, white_threshold=250):
+        """Crop near-white outer border from an image."""
+
+        gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
+        mask = gray < white_threshold
+        if not np.any(mask):
+            return img_bgr
+
+        ys, xs = np.where(mask)
+        y0, y1 = ys.min(), ys.max() + 1
+        x0, x1 = xs.min(), xs.max() + 1
+        return img_bgr[y0:y1, x0:x1]
+
+    def _render_camera_mosaic(self, imgs):
+        """Render 6 camera views into a 2x3 labeled mosaic."""
+
+        assert len(imgs) == len(self.cam_names)
+        tile_h, tile_w = 270, 480
+        tiles = []
+        for img, cam_name in zip(imgs, self.cam_names):
+            tile = cv2.resize(copy.deepcopy(img), (tile_w, tile_h))
+            cv2.putText(
+                tile,
+                cam_name,
+                (16, 36),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                1.0,
+                (255, 255, 255),
+                3,
+                cv2.LINE_AA)
+            cv2.putText(
+                tile,
+                cam_name,
+                (16, 36),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                1.0,
+                (0, 0, 0),
+                1,
+                cv2.LINE_AA)
+            tiles.append(tile)
+
+        top_row = np.concatenate(tiles[:3], axis=1)
+        bottom_row = np.concatenate(tiles[3:], axis=1)
+        return np.concatenate([top_row, bottom_row], axis=0)
+
+    def render_gt_composite(self, vectors, agent_histories, imgs, out_dir):
+        """Render a single composite image: surround views on top, BEV on bottom."""
+
+        os.makedirs(osp.dirname(out_dir), exist_ok=True)
+        surround_img = self._render_camera_mosaic(imgs)
+        bev_img = self._render_bev_vectors_image(vectors, agent_histories=agent_histories)
+        bev_img = self._crop_white_border(bev_img)
+        bev_h = int(bev_img.shape[0] * surround_img.shape[1] / bev_img.shape[1])
+        bev_img = cv2.resize(bev_img, (surround_img.shape[1], bev_h))
+        composite = np.concatenate([surround_img, bev_img], axis=0)
+        cv2.imwrite(out_dir, composite)
 
     def render_bev_from_mask(self, semantic_mask, out_dir):
         '''Render bev segmentation from semantic_mask.
